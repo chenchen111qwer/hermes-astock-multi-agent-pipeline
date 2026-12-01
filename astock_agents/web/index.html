@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股投研终端 · 五Agent决策</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">A</span>
+    <div>
+      <h1>A股投研终端</h1>
+      <p class="sub">五 Agent 规则引擎 · 技能提炼自 anthropics/financial-services</p>
+    </div>
+  </div>
+
+  <div class="picker">
+    <label for="stock">标的</label>
+    <select id="stock"></select>
+    <button id="refresh" title="重新读取本地数据并重算">重算</button>
+  </div>
+
+  <div class="topright">
+    <span id="asof" class="asof">—</span>
+    <span id="status" class="status">加载中…</span>
+  </div>
+</header>
+
+<div id="quoteStrip" class="quote-strip"></div>
+<div id="dataWarn" class="datawarn hidden"></div>
+
+<main id="main" class="hidden">
+
+  <div class="grid-main">
+    <section class="card chart-card">
+      <div class="card-head">
+        <div class="ch-title">日K线 · 前复权 <span class="dim">近 120 个交易日</span></div>
+        <div class="ch-legend">
+          <span class="lg ma5">MA5</span><span class="lg ma10">MA10</span>
+          <span class="lg ma20">MA20</span><span class="lg ma60">MA60</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="chart"></canvas>
+        <div id="tip" class="tip hidden"></div>
+      </div>
+    </section>
+
+    <aside class="card decision" id="decisionCard">
+      <div class="card-head"><div class="ch-title">核心决策 · Agent 5</div></div>
+      <div id="decisionBody" class="decision-body"></div>
+    </aside>
+  </div>
+
+  <section class="card report-card">
+    <div class="card-head">
+      <div class="ch-title">研报正文 <span class="dim" id="reportMeta"></span></div>
+      <div class="report-tools">
+        <button id="expandAll" class="ghost">展开全部</button>
+        <button id="collapseAll" class="ghost">收起全部</button>
+      </div>
+    </div>
+    <div class="report-layout">
+      <nav class="toc" id="toc"></nav>
+      <div class="report" id="report"></div>
+    </div>
+  </section>
+
+  <div class="grid-agents" id="agents"></div>
+
+  <div class="grid-bottom">
+    <section class="card">
+      <div class="card-head"><div class="ch-title">关键价位 · 风险收益参考</div></div>
+      <table class="lv" id="levels"></table>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><div class="ch-title">与上次运行比对 <span class="dim">数据迭代记录</span></div></div>
+      <div id="iteration" class="iteration"></div>
+    </section>
+  </div>
+
+  <div class="grid-bottom">
+    <section class="card">
+      <div class="card-head"><div class="ch-title">决策审计链 <span class="dim">分数可逐行复算</span></div></div>
+      <ol class="audit" id="audit"></ol>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><div class="ch-title">自适应分档 <span class="dim">阈值按个股自身历史分位</span></div></div>
+      <div id="calibration" class="cal"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="ch-title">选股筛选 · 横向对比 <span class="dim" id="screenMeta">逐只跑五 Agent</span></div>
+      <div class="report-tools" id="screenPresets"></div>
+    </div>
+    <div id="screen" class="screen"><div class="it-note">加载中…</div></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="ch-title">技能清单 <span class="dim" id="skillMeta"></span></div>
+    </div>
+    <div id="skills" class="skills"></div>
+  </section>
+
+  <footer class="foot">
+    <div id="dataNote"></div>
+    <div class="disclaimer">本页面结论由确定性规则引擎生成，仅用于研究复盘，不构成投资建议。市场有风险，决策需自负。</div>
+  </footer>
+</main>
+
+<div id="error" class="error hidden"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

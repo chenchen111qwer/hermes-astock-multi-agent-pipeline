@@ -1,0 +1,12 @@
+{
+ "ran_at": "2026-12-01 15:31",
+ "decision": "买入",
+ "confidence": 75,
+ "risk_level": "中",
+ "metrics": {
+  "close": 32.85,
+  "vol_annual": 21.87,
+  "ret20": 4.39,
+  "vol_ratio": 1.13
+ }
+}
