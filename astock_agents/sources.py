@@ -52,17 +52,46 @@ def norm(symbol):
 
 
 # ---------------------------------------------------------------- K 线（不复权 + 前复权）
+# web.ifzq 的 CDN 节点在请求多时会直接返 501，同一套接口在 ifzq.gtimg.cn 上仍可用，做主备切换。
+KLINE_HOSTS = ("web.ifzq.gtimg.cn", "ifzq.gtimg.cn")
+QUOTE_HOSTS = ("qt.gtimg.cn", "web.sqt.gtimg.cn")
+_KLINE_ORDER = list(KLINE_HOSTS)      # 记住上一只成功的主机，下一只直接用它
+_QUOTE_ORDER = list(QUOTE_HOSTS)
+
+
+def _promote(order, host):
+    """把成功的主机提到最前，避免每只股票都先撞一遍被限流的主源。"""
+    try:
+        order.remove(host)
+        order.insert(0, host)
+    except ValueError:
+        pass
+
+
+def _kline_rows(sym, days, fq):
+    last = None
+    for i, host in enumerate(list(_KLINE_ORDER)):
+        url = (f"https://{host}/appstock/app/fqkline/get?"
+               f"param={sym},day,,,{days},{fq}")
+        try:
+            # 主源被限流时别在它身上耗 3 次重试，留给备用源
+            d = json.loads(_get(url, retries=2 if i == len(_KLINE_ORDER) - 1 else 1))
+            node = (d.get("data") or {}).get(sym) or {}
+            rows = node.get(fq + "day") or node.get("day") or []
+            if rows:
+                _promote(_KLINE_ORDER, host)
+                return rows
+            last = SourceError(f"{host} 返回空 K 线")
+        except Exception as e:  # noqa: BLE001
+            last = e
+            continue
+    raise SourceError(f"{sym} K 线获取失败（主备源都不可用）：{last}")
+
+
 def kline_pair(symbol, days=320):
     ex, cd = norm(symbol)
     sym = ex + cd
-    out = {}
-    for fq in ("", "qfq"):
-        url = (f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?"
-               f"param={sym},day,,,{days},{fq}")
-        d = json.loads(_get(url))
-        node = d["data"][sym]
-        rows = node.get(fq + "day") or node.get("day") or []
-        out[fq or "raw"] = rows
+    out = {"raw": _kline_rows(sym, days, ""), "qfq": _kline_rows(sym, days, "qfq")}
     raw = {r[0]: [float(x) for x in r[1:6]] for r in out["raw"]}
     qfq = {r[0]: [float(x) for x in r[1:6]] for r in out["qfq"]}
     dates = sorted(set(raw) & set(qfq))
@@ -80,7 +109,22 @@ Q_IDX = {"name": 1, "code": 2, "price": 3, "prev_close": 4, "open": 5, "volume_h
 
 def quote(symbol):
     ex, cd = norm(symbol)
-    txt = _get(f"https://qt.gtimg.cn/q={ex}{cd}", encoding="gbk")
+    last = None
+    txt = None
+    for i, host in enumerate(list(_QUOTE_ORDER)):
+        try:
+            txt = _get(f"https://{host}/q={ex}{cd}", encoding="gbk",
+                       retries=2 if i == len(_QUOTE_ORDER) - 1 else 1)
+            if '="' in txt and len(txt) > 60:
+                _promote(_QUOTE_ORDER, host)
+                break
+            last = SourceError(f"{host} 返回空行情")
+            txt = None
+        except Exception as e:  # noqa: BLE001
+            last = e
+            txt = None
+    if not txt:
+        raise SourceError(f"行情获取失败（主备源都不可用）：{last}")
     body = txt.split('="', 1)[1].rsplit('"', 1)[0]
     f = body.split("~")
     if len(f) < 50:

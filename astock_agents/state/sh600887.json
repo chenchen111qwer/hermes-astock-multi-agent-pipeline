@@ -1,12 +1,13 @@
 {
- "ran_at": "2026-12-01 15:31",
+ "run_date": "2026-12-10",
+ "ran_at": "2026-12-10 12:25",
  "decision": "买入",
- "confidence": 75,
+ "confidence": 81,
  "risk_level": "中",
  "metrics": {
-  "close": 32.85,
-  "vol_annual": 21.87,
-  "ret20": 4.39,
-  "vol_ratio": 1.13
+  "close": 34.51,
+  "vol_annual": 23.62,
+  "ret20": 11.32,
+  "vol_ratio": 0.94
  }
 }

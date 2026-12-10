@@ -96,7 +96,7 @@ def _lag(data):
 
 
 # ------------------------------------------------------------ 主流程
-def run(code, write_state=True, research=True):
+def run(code, write_state=True, research=True, ai=False, ai_cfg=None, ai_client=None):
     data = L.load_all(code)
     snap = ind.snapshot(data["kline"])
     suff = ind.sufficiency(snap)
@@ -136,6 +136,20 @@ def run(code, write_state=True, research=True):
         "USER_VIEW": user,
     }
 
+    # ---- AI 层（可选）：只做解读与「单向收紧」，任何失败都不影响规则结论
+    res["_LEVELS"] = CD._levels(snap, data["quote"])
+    ai_block = None
+    if ai:
+        try:
+            import hybrid
+            ai_block = hybrid.run(res, cfg=ai_cfg, client=ai_client)
+            if hybrid.apply_to_result(res, ai_block):
+                res["USER_VIEW"] = user_view(res["AGENT5_PM"], a1, a2, a3, a4, data)
+        except Exception as e:  # noqa: BLE001
+            ai_block = {"enabled": True, "available": False,
+                        "error": f"{type(e).__name__}: {e}"}
+    res["AI"] = ai_block
+
     # ---- 研报文本
     ctx = {
         "meta": res["meta"], "quote": data["quote"], "a1": a1, "a2": a2, "a3": a3,
@@ -146,8 +160,10 @@ def run(code, write_state=True, research=True):
     }
     res["RESEARCH"] = RSH.build(ctx) if research else None
 
-    # ---- 迭代比对
+    # ---- 迭代比对（基线按「数据日」存：同一天重复看页面不会把基线刷掉，
+    #      始终拿今天最新数据 vs 上一个数据日的结论，才是可读的迭代）
     cur = {
+        "run_date": data["range"][1],
         "ran_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "decision": a5["DECISION"], "confidence": a5["CONFIDENCE"],
         "risk_level": a4["RISK_LEVEL"],
@@ -159,7 +175,8 @@ def run(code, write_state=True, research=True):
     }
     prev = _load_prev(data["symbol"])
     res["ITERATION"] = _delta(prev, cur)
-    if write_state:
+    if write_state and (prev is None or prev.get("run_date") != cur["run_date"]
+                        or prev.get("decision") != cur["decision"]):
         _save_state(data["symbol"], cur)
     return res
 
@@ -252,16 +269,51 @@ def _dump(title, obj):
     print(json.dumps(obj, ensure_ascii=False, indent=2))
 
 
+def _print_ai(ai):
+    """CLI 里的 AI 复核摘要：通过/被拒都说清楚，不留黑箱。"""
+    if not ai:
+        print("  未启用（加 --ai 开启）")
+        return
+    if not ai.get("enabled") or not ai.get("available"):
+        print(f"  未运行：{ai.get('reason') or ai.get('error') or '未知原因'}")
+        return
+    c = ai.get("config") or {}
+    print(f"  模型 {c.get('model')}  key 来源 {c.get('key_source')}  "
+          f"缓存命中 {ai.get('cache_hits')}  tokens {ai.get('tokens')}  "
+          f"通过 {(ai.get('guard') or {}).get('passed')}/3")
+    for a in ai.get("analysts") or []:
+        print(f"  [{'✓' if a.get('ok') else '✗'}] {a['role']}：{a.get('summary') or a.get('error') or '—'}")
+        for p in (a.get("points") or [])[:3]:
+            print(f"        · {p['claim']}   ← {', '.join(p['cites'])}")
+        for d in (a.get("dropped") or [])[:2]:
+            print(f"        ✗ 丢弃 {d['where']}：无效引用 {d['cites']} 幻觉数字 {d['numbers']}")
+        for w in (a.get("watch") or [])[:2]:
+            print(f"        ◇ 反证：{w}")
+    cr = ai.get("critic") or {}
+    if cr.get("ok"):
+        print(f"  红队 verdict={cr.get('verdict')}  风险上调={cr.get('escalation')}  "
+              f"置信度下调={cr.get('cut')}  质疑 {len(cr.get('challenges') or [])} 条")
+        for ch in (cr.get("challenges") or [])[:3]:
+            print(f"        · [{ch.get('severity')}] {ch.get('reason')}   ← {', '.join(ch['cites'])}")
+    else:
+        print(f"  红队未完成：{cr.get('error')}")
+    for line in (ai.get("constraints") or {}).get("audit") or []:
+        print(f"  {line}")
+
+
+
 def main():
     ap = argparse.ArgumentParser(description="A股五Agent决策流水线（本地数据）")
     ap.add_argument("code", help="股票代码，如 601857 / sh601857")
     ap.add_argument("--json", action="store_true", help="只输出完整 JSON")
     ap.add_argument("--save", help="把完整结果写入指定文件")
     ap.add_argument("--no-state", action="store_true", help="不写迭代记录")
+    ap.add_argument("--ai", action="store_true",
+                    help="调用 LLM 做解读与红队质疑（需 API key；失败自动降级为规则版）")
     args = ap.parse_args()
 
     try:
-        res = run(args.code, write_state=not args.no_state)
+        res = run(args.code, write_state=not args.no_state, ai=args.ai)
     except L.DataMissing as e:
         print(f"[数据缺失] {e}", file=sys.stderr)
         sys.exit(2)
@@ -306,6 +358,9 @@ def main():
             print("  " + " | ".join(str(h) for h in s["table"]["headers"]))
             for row in s["table"]["rows"]:
                 print("  " + " | ".join(str(c) for c in row))
+
+    print(f"\n{'-' * 66}\nAI 复核（LLM 只能收紧，不能放宽）\n{'-' * 66}")
+    _print_ai(res.get("AI"))
 
     print(f"\n{'-' * 66}\n与上次运行比对\n{'-' * 66}")
     for it in res["ITERATION"]["items"]:

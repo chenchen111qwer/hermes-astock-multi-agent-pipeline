@@ -1,11 +1,11 @@
 /* A股投研终端 · 前端 */
 const $ = s => document.querySelector(s);
-const state = { analyze: null, chart: null, hover: -1 };
+const state = { analyze: null, chart: null, hover: -1, aiOn: true, aiAvailable: false };
 const MAXBARS = 120;
 
 /* ------------------------------------------------ 工具 */
-async function api(url) {
-  const r = await fetch(url, { cache: "no-store" });
+async function api(url, opts) {
+  const r = await fetch(url, Object.assign({ cache: "no-store" }, opts || {}));
   let j;
   try { j = await r.json(); } catch (e) { throw new Error("服务返回非 JSON：" + r.status); }
   if (!j.ok) throw new Error(j.error || "接口失败");
@@ -44,17 +44,124 @@ const chip = (field, label, val) => {
 /* ------------------------------------------------ 启动 */
 async function init() {
   try {
+    try {
+      const st = await api("/api/status");
+      if (st.ai) {
+        state.aiAvailable = !!st.ai.available;
+        if (!st.ai.available) state.aiOn = false;
+      }
+    } catch (e) { state.aiOn = false; }
     const d = await api("/api/stocks");
+    fillStocks(d.stocks);
     const sel = $("#stock");
-    if (!d.stocks.length) {
-      showError("data/ 目录里没有可用日线数据。\n\n先运行：\n  python tencent_week.py --symbol sh601857 --start 20251201 --end 20261201");
-      return;
-    }
-    sel.innerHTML = d.stocks.map(s =>
-      `<option value="${s.symbol}">${esc(s.name || s.symbol)}  ${s.symbol}  (${s.bars}根)</option>`).join("");
     sel.onchange = () => load(sel.value);
     $("#refresh").onclick = () => load(sel.value);
-    load(d.stocks[0].symbol);
+    $("#fetch").onclick = triggerFetch;
+    $("#aiToggle").onclick = () => {
+      state.aiOn = !state.aiOn;
+      $("#aiToggle").textContent = state.aiOn ? "关闭 AI" : "开启 AI";
+      load($("#stock").value);
+    };
+    $("#aiToggle").textContent = state.aiOn ? "关闭 AI" : "开启 AI";
+    if (!state.aiAvailable) { $("#aiToggle").disabled = true; $("#aiToggle").title = "未配置 LLM API key"; }
+    if (!d.stocks.length) {
+      showError("data/ 目录里没有可用日线数据。\n\n点右上角「抓取最新」联网抓一次，或先运行：\n  python astock_agents/fetch_data.py --symbols 601857");
+      pollStatus();
+      return;
+    }
+    await load(sel.value || d.stocks[0].symbol);
+    pollStatus(400);
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+function fillStocks(list) {
+  const sel = $("#stock"), cur = sel.value;
+  sel.innerHTML = list.map(s =>
+    `<option value="${s.symbol}">${esc(s.name || s.symbol)}  ${s.symbol}  (${s.bars}根${s.last_date ? " · " + s.last_date.slice(5) : ""})</option>`).join("");
+  if (cur && list.some(s => s.symbol === cur)) sel.value = cur;
+}
+
+/* ------------------------------------------------ 联网抓取 · 自动迭代 */
+let wasRunning = false, pollTimer = null;
+const fmtD = d => d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : (d || "");
+
+async function triggerFetch() {
+  const btn = $("#fetch");
+  btn.disabled = true; btn.classList.add("busy");
+  $("#status").textContent = "正在抓取…"; $("#status").className = "status";
+  try {
+    await api("/api/refresh", { method: "POST" });
+    wasRunning = true;
+    pollStatus(500);
+  } catch (e) {
+    showError("抓取失败：" + e.message);
+    btn.disabled = false; btn.classList.remove("busy");
+  }
+}
+
+async function pollStatus(delay = 1500) {
+  clearTimeout(pollTimer);
+  let s;
+  try {
+    s = await api("/api/status");
+  } catch (e) {
+    pollTimer = setTimeout(() => pollStatus(5000), 5000);
+    return;
+  }
+  paintFeed(s);
+  const st = s.state || {};
+  const btn = $("#fetch");
+  if (st.running) {
+    wasRunning = true;
+    btn.disabled = true; btn.classList.add("busy");
+    $("#status").textContent = `抓取中 ${st.progress}/${st.total || 0}`;
+    $("#status").className = "status";
+    pollTimer = setTimeout(() => pollStatus(1200), delay);
+  } else {
+    btn.disabled = false; btn.classList.remove("busy");
+    if (wasRunning) {                    // 抓完 → 自动换成最新数据重算
+      wasRunning = false;
+      if (st.phase === "error") {
+        $("#status").textContent = "抓取失败";
+        $("#status").className = "status err";
+        $("#status").title = st.last_error || st.message || "";
+      } else {
+        await reloadStocks();
+        $("#status").textContent = "已更新";
+        $("#status").className = "status ok";
+      }
+    } else if (st.phase === "error" && $("#status").textContent === "就绪") {
+      $("#status").textContent = "抓取失败";
+      $("#status").className = "status err";
+      $("#status").title = st.last_error || st.message || "";
+    }
+    pollTimer = setTimeout(() => pollStatus(20000), 20000);   // 盘中自动刷新的兜底轮询
+  }
+}
+
+function paintFeed(s) {
+  const el = $("#feed");
+  const st = s.state || {};
+  const parts = [];
+  if (s.latest_bar) parts.push(s.latest_bar);
+  if (st.finished_at) parts.push(`抓取 ${st.phase === "error" ? "失败 " : ""}${st.finished_at.slice(5, 16)}`);
+  el.textContent = "数据 " + (parts.join(" ｜ ") || "—");
+  const stale = (s.days_old === null || s.days_old === undefined) ? true : s.days_old > 4;
+  el.classList.toggle("stale", stale || st.phase === "error");
+  el.title = `最新快照 ${fmtD(s.latest_snap) || "—"}；` +
+    (st.phase === "error" ? `抓取失败：${st.last_error || st.message}` :
+      stale ? "本地数据偏旧，点「抓取最新」联网更新" : "本地数据已是最近的交易日");
+}
+
+async function reloadStocks() {
+  try {
+    const d = await api("/api/stocks");
+    const sel = $("#stock"), cur = sel.value;
+    fillStocks(d.stocks);
+    const keep = d.stocks.some(x => x.symbol === cur) ? cur : (d.stocks[0] && d.stocks[0].symbol);
+    if (keep) { sel.value = keep; await load(keep); }
   } catch (e) {
     showError(e.message);
   }
@@ -69,17 +176,19 @@ function showError(msg) {
 }
 
 async function load(code) {
-  $("#status").textContent = "加载中…";
+  const useAI = state.aiOn && state.aiAvailable;
+  $("#status").textContent = useAI ? "AI 复核中…" : "加载中…";
   $("#status").className = "status";
   try {
     const [a, c] = await Promise.all([
-      api("/api/analyze?code=" + encodeURIComponent(code)),
+      api(`/api/analyze?code=${encodeURIComponent(code)}&ai=${useAI ? 1 : 0}`),
       api("/api/chart?code=" + encodeURIComponent(code))
     ]);
     state.analyze = a; state.chart = c; state.hover = -1;
     $("#error").classList.add("hidden");
     renderQuote(a);
     renderDecision(a, c);
+    renderAI(a);
     renderAgents(a);
     renderLevels(c.levels);
     renderAudit(a.AGENT5_PM._AUDIT);
@@ -168,6 +277,60 @@ function renderDecision(a, c) {
       <div><span>60日支撑</span><b>${num(lv["60日最低"])}</b></div>
       <div><span>60日压力</span><b>${num(lv["60日最高"])}</b></div>
     </div>`;
+}
+
+/* ------------------------------------------------ AI 复核卡 */
+const AI_ROLE = { data: "数据面", tech: "技术面", fund: "基本面" };
+const SEV = { high: "neg", medium: "warn", low: "mut", bull: "pos", bear: "neg", neutral: "mut" };
+
+function renderAI(a) {
+  const ai = a.AI, card = $("#aiCard"), el = $("#aiBody");
+  if (!ai) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+
+  if (!ai.enabled || !ai.available) {
+    $("#aiMeta").textContent = "";
+    el.innerHTML = `<div class="it-note">AI 未运行：${esc(ai.reason || ai.error || "未知原因")}（规则结论不受影响）</div>`;
+    return;
+  }
+  const c = ai.config || {}, g = ai.guard || {}, cr = ai.critic || {}, cons = ai.constraints || {};
+  $("#aiMeta").textContent =
+    `prompt ${ai.prompt_version || ""} · 通过 ${g.passed || 0}/3 · ${ai.tokens || 0} tokens` +
+    (ai.cache_hits ? ` · 缓存命中 ${ai.cache_hits}` : "");
+
+  const rows = [];
+  (ai.analysts || []).forEach(x => {
+    rows.push(
+      `<div class="ai-role">` +
+      `<div class="ai-role-h"><span class="chip ${x.ok ? "pos" : "neg"}">${x.ok ? "✓" : "✗"} ${esc(AI_ROLE[x.role] || x.role)}</span>` +
+      `<span class="ai-sum">${esc(x.summary || x.error || "—")}</span></div>` +
+      (x.points || []).map(p =>
+        `<div class="ai-point"><span class="chip ${SEV[p.stance] || "mut"}">${esc(p.stance || "note")}</span>` +
+        `<span class="ai-claim">${esc(p.claim)}</span>` +
+        `<span class="ai-cite">← ${esc((p.cites || []).join("、"))}</span></div>`).join("") +
+      (x.watch || []).map(w => `<div class="ai-watch">◇ 反证：${esc(w)}</div>`).join("") +
+      (x.dropped || []).map(d =>
+        `<div class="ai-drop">✗ 丢弃 ${esc(d.where)}：无效引用 ${esc((d.cites || []).join("、") || "—")}｜` +
+        `幻觉数字 ${esc((d.numbers || []).join("、") || "—")}</div>`).join("") +
+      `</div>`);
+  });
+
+  if (cr.ok) {
+    rows.push(`<div class="ai-role critic"><div class="ai-role-h">` +
+      `<span class="chip ${cr.verdict === "dissent" ? "warn" : "pos"}">红队 ${esc(cr.verdict)}</span>` +
+      `<span class="ai-sum">风险上调 ${esc(cr.escalation)} ｜ 置信度下调 ${cr.cut} ｜ 质疑 ${(cr.challenges || []).length} 条</span></div>` +
+      (cr.challenges || []).map(ch =>
+        `<div class="ai-point"><span class="chip ${SEV[ch.severity] || "mut"}">${esc(ch.severity || "")}</span>` +
+        `<span class="ai-claim">${esc(ch.reason)}</span>` +
+        `<span class="ai-cite">← ${esc((ch.cites || []).join("、"))}</span></div>`).join("") +
+      `</div>`);
+  } else {
+    rows.push(`<div class="ai-drop">红队未完成：${esc(cr.error || "—")}（规则结论不受影响）</div>`);
+  }
+
+  rows.push(`<div class="ai-cons">` + (cons.audit || []).map(l =>
+    `<div class="${/收紧/.test(l) ? "neg" : ""}">${esc(l)}</div>`).join("") + `</div>`);
+  el.innerHTML = rows.join("");
 }
 
 /* ------------------------------------------------ 四个 Agent */

@@ -482,10 +482,21 @@ def pm_agent(data_a, tech_a, fund_a, risk_a, snap, quote):
 
     ranked = sorted(parts, key=lambda p: -abs(W.get((p[0], p[1]), 0)))
     key_factors = [lab for _, _, lab in ranked[:3]]
+    missing_lab = [lab for key, lab in (("PROFIT_QUALITY", "盈利质量"), ("INDUSTRY_RANK", "行业地位"),
+                                        ("FINANCIAL_RISK", "财务风险"))
+                   if fund_a.get(key) == UNKNOWN]
+    fund_txt = f"估值{fund_a['VALUATION']}"
+    if len(missing_lab) == 3:
+        fund_txt += "，盈利质量/行业地位/财务风险均缺数据"
+    elif missing_lab:
+        fund_txt += f"，{'/'.join(missing_lab)}缺数据"
+    else:
+        fund_txt += (f"、盈利{fund_a['PROFIT_QUALITY']}、行业{fund_a['INDUSTRY_RANK']}"
+                     f"、财务风险{fund_a['FINANCIAL_RISK']}")
     reasoning = (
         f"数据面：{data_a['TREND']}趋势、{data_a['MOMENTUM']}动量、{data_a['VOLUME_SIGNAL']}、{data_a['VOLATILITY']}波动；"
         f"技术面：{tech_a['MA_STRUCTURE']}均线、RSI{tech_a['RSI_STATUS']}、MACD{tech_a['MACD_SIGNAL']}、信号{tech_a['SIGNAL']}；"
-        f"基本面：估值{fund_a['VALUATION']}，其余三项数据缺失；"
+        f"基本面：{fund_txt}；"
         f"风险：{risk_a['RISK_LEVEL']}级、流动性{risk_a['LIQUIDITY']}。"
         f"综合得分 {score:.0f}/100（基准50）。"
     )

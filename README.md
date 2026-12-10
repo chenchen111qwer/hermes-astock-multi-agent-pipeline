@@ -2,6 +2,11 @@
 
 基于 **Hermes Agent 编排**的 A股量化投研引擎：行情抓取 → 财务与估值 → 硬规则决策 → 研报正文 → 网页终端，全流程可追溯、可复算。
 
+> **v5：LLM + 确定性规则的混合多智能体。**
+> 决策仍由代码里的硬规则产生；LLM 只做「解读 / 挑战 / 找漏洞」，且**只能收紧不能放宽**
+> （风险只能上调、置信度只能下调、决策只能更保守），所有输出必须过数字白名单与引用校验。
+> 设计与实现在 [`docs/混合智能体改造方案.md`](docs/混合智能体改造方案.md)。
+
 ## 核心亮点
 
 - **Hermes 深度编排**：整套流程由 Hermes Agent 编排生成，5 层 Agent（数据、技术、基本面、风控、决策）高效协同与状态流转；交付代码为纯标准库实现，运行时不依赖 Hermes。
@@ -17,6 +22,8 @@
 全部代码零第三方依赖，Python 3.10+ 直接运行。
 
 ## 一、打开投研页面（图形界面）
+
+> 想看原理、五 Agent 规则、加权表、用到的 skill，读 [`docs/技术原理与架构.md`](docs/技术原理与架构.md)。
 
 双击 **`启动投研页面.bat`**，或：
 
@@ -37,6 +44,77 @@ python astock_agents/server.py --port 8848 --no-browser
 * **数据异常横幅** — 单日涨跌幅超出交易所限制（主板 ±10%）时报警，明确提示指标已被污染
 
 接口：`/api/stocks`、`/api/analyze?code=`、`/api/chart?code=`（同一套引擎，网页与 CLI 结论一致）。
+
+## 一之补、启动即自动迭代（v4）
+
+`server.py` 不再是「只读本地 data/」，启动即完整跑一轮迭代：
+
+1. 读根目录 **`watchlist.json`**（自选池），逐只联网抓最新**日线 + 快照 + 财务/估值**，落盘 `data/`；
+2. 抓完对每只跑一遍五 Agent，在控制台打一份「今日投研速览」（决策 / 置信度 / 风险 / 收盘 / 数据截止 / 与上次运行的变化）；
+3. 起 HTTP 服务后，页面右上角轮询 `/api/status` 显示 `抓取中 n/6`，抓完自动换成最新数据重算，不需要手动刷新；
+4. 盘中（工作日 09:10–15:10）每 `refresh_minutes` 分钟自动再抓一次快照（财务不重复拉）。
+
+```json
+// watchlist.json
+{
+  "symbols": ["sh600036", "sh600519", "sh600887", "sh601318", "sh601857", "sz300750"],
+  "days": 320,             // 每只拉多少根日线（<70 根算不出 MA60/MACD）
+  "refresh_minutes": 30,   // 盘中自动刷新间隔，0 = 只在启动时抓
+  "archive_old": false     // true = 抓完把同标的更旧的日线移到 data/archive/
+}
+```
+
+开关与入口：
+
+```bash
+python astock_agents/server.py                     # 抓数 + 起页面（默认）
+python astock_agents/server.py --no-fetch          # 离线，只读本地 data/
+python astock_agents/server.py --refresh-minutes 15  # 覆盖盘中刷新间隔
+curl -X POST http://127.0.0.1:8848/api/refresh     # 手动触发一轮（页面「抓取最新」按钮就是它）
+python astock_agents/refresh.py                    # 只抓数不起服务（可加 --prune 归档旧日线）
+```
+
+* **取数口径不复制**：`refresh.py` 不写任何新的请求逻辑，只串行调用 `fetch_data.py` 里已有的
+  `build_daily / build_basic / build_fund`，所以自动抓的数与手动抓的、与页面分析用的完全同源。
+* **旧数据不会顶掉新数据**：`loader.pick_daily()` 择优顺序是「样本够 70 根 → 最后一根日线最新 → 条数最多」，
+  刷新后即使旧文件条数一样多，也会选中新文件（页面底部「数据口径」一行会写明实际用的是哪个文件）。
+* **迭代基线按数据日存**：`state/{symbol}.json` 只在「数据日变化」或「决策变化」时更新，
+  同一天反复看页面不会把基线刷掉，比对始终是「今天 vs 上一个数据日」。
+
+新增接口：`/api/status`（抓取状态 + 每只标的数据新鲜度 + 交易日判断）、`/api/refresh`（GET/POST 触发一轮抓取）。
+
+### 抓取失败的兜底（免费接口会被限流）
+
+`web.ifzq.gtimg.cn` 短时间打太多会直接返 `HTTP 501`/空包（实测连续十几轮后触发）。所以：
+
+* **第一只就整段失败 → 立刻结束本轮**，不会把 6 只连着打满（`refresh_all` 里的 `aborted`），也不再多打重试；
+* **5 分钟冷静期**：`cooldown_until`，期间 `/api/refresh` 直接返回「上次失败、N 秒后重试」，要立刻重试加 `?force=1`；盘中定时线程同样跳过；
+* **失败不改结论**：页面继续用 `data/` 里上一份数据重算，状态栏显示「抓取失败」并把原因写进 tooltip，`/api/status` 的 `last_error` 有完整原文；
+* **主备源自动切换**：`web.ifzq.gtimg.cn` 回 501 时，`sources.py` 自动改走 `ifzq.gtimg.cn`（同一套接口、同一份数据），
+  行情快照同理走 `qt.gtimg.cn → web.sqt.gtimg.cn`；成功过的主机会被记住，后面的标的直接用它，一轮刷新从 ~50s 降到 ~5s；
+* 建议 `refresh_minutes` 不低于 15，别把重启当刷新用。
+
+## 一之补二、AI 复核层（LLM 只收紧，不放宽）
+
+规则引擎给出结论之后，三个分析员（数据面/技术面/基本面）并发解读、一个红队专门挑刺：
+
+* **数字白名单**：输出里每个数字都要能在 facts 里找到（允许四舍五入），幻觉数字直接丢弃；
+* **引用校验**：每条结论必须给 facts 字段路径（如 `AGENT1_DATA._EVIDENCE.RSI14`），编造路径丢弃；
+* **单向收紧**：风险只能上调一档、置信度只能下调 ≤20 分、决策只能更保守；
+  风险上调到「高」就立刻按规则 1 变成「不买/置信度 0」；红队要升级风险，必须有 high 级质疑+2 条引用；
+* **失败降级**：无 key / 超时 / JSON 非法 / 全部条目被拒 → 页面照常出规则版结论，只标"AI 未运行 + 原因"。
+
+```bash
+python astock_agents/run.py 601857 --ai     # CLI 带 AI 复核
+python astock_agents/server.py              # 页面默认开启（无 key 自动降级）
+python astock_agents/server.py --no-ai      # 只用确定性规则
+curl "http://127.0.0.1:8848/api/llm"        # 模型 / 缓存 / 最近调用
+python -m tests.test_guard                  # 24 条守护层用例（离线，不花 token）
+```
+
+key 解析顺序：进程环境变量 → 项目根 `.env` → `~/.hermes/.env`（`watchlist.json` 的
+`llm.key_from_hermes` 可关）。日志 `logs/llm/*.jsonl` 只记 `key_source`，不记密钥。
+模型/温度/预算/缓存都在 `watchlist.json` 的 `llm` 段里改，不用碰代码。
 
 ## 二、命令行跑法
 
@@ -151,7 +229,8 @@ Agent3 四个字段全部变真：估值（分位）、盈利质量、行业地�
 | sz002594 | 比亚迪 | 乘用车 | 不买 | 0% | 10% | 8.7% |
 | sz300750 | 宁德时代 | 电池 | 不买 | 0% | 0% | 17.6% |
 
-刷新数据：`python astock_agents/fetch_data.py --symbols 601857,600519,...`
+刷新数据：`python astock_agents/refresh.py`（按 `watchlist.json` 批量刷新，口径见「一之补」）；
+单只临时抓：`python astock_agents/fetch_data.py --symbols 601857`。
 
 ## 已知缺口
 

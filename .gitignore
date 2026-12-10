@@ -12,6 +12,9 @@ venv/
 .env
 out.json
 
+# LLM 调用审计日志（含 prompt 与输出，不入库）
+logs/
+
 # 行情数据不入库，只保留中国石油这一只示例
 data/*
 !data/sh601857_*

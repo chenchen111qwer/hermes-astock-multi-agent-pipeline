@@ -1,0 +1,20 @@
+{
+  "symbols": ["sh600036", "sh600519", "sh600887", "sh601318", "sh601857", "sz300750"],
+  "days": 320,
+  "refresh_minutes": 30,
+  "archive_old": false,
+  "llm": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 1500,
+    "timeout": 90,
+    "concurrency": 3,
+    "cache": true,
+    "key_from_hermes": true,
+    "max_calls_per_run": 12
+  }
+}

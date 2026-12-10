@@ -21,9 +21,11 @@
     <label for="stock">标的</label>
     <select id="stock"></select>
     <button id="refresh" title="重新读取本地数据并重算">重算</button>
+    <button id="fetch" class="ghost" title="联网抓取最新行情/财务，抓完自动重算">抓取最新</button>
   </div>
 
   <div class="topright">
+    <span id="feed" class="feed" title="本地数据最新日期 / 上次联网抓取时间">数据 —</span>
     <span id="asof" class="asof">—</span>
     <span id="status" class="status">加载中…</span>
   </div>
@@ -54,6 +56,14 @@
       <div id="decisionBody" class="decision-body"></div>
     </aside>
   </div>
+
+  <section class="card ai-card hidden" id="aiCard">
+    <div class="card-head">
+      <div class="ch-title">AI 复核 · LLM 只能收紧，不能放宽 <span class="dim" id="aiMeta"></span></div>
+      <div class="report-tools"><button id="aiToggle" class="ghost">关闭 AI</button></div>
+    </div>
+    <div id="aiBody" class="ai"></div>
+  </section>
 
   <section class="card report-card">
     <div class="card-head">

@@ -10,6 +10,7 @@ import json
 import os
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+MIN_BARS = 70      # 少于这个根数算不出 MA60/MACD，优先挑长样本
 
 
 class DataMissing(Exception):
@@ -47,22 +48,36 @@ def board_of(cd):
     return "主板"
 
 
-def load_daily(symbol):
-    """优先读 _daily_adj_（口径已修正：涨跌幅不复权、指标前复权），
-    否则退回旧的 _daily_（腾讯原始）。挑条数最多的那份。"""
-    patterns = [f"{symbol}_daily_adj_*.json", f"{symbol}_daily_2*.json"]
-    best, best_n, is_adj = None, 0, False
-    for idx, pat in enumerate(patterns):
+def pick_daily(symbol):
+    """挑出这个标的该用的那份日线。
+
+    择优顺序（防止刷新后仍读到旧数据）：
+      1. 样本够 MIN_BARS 的优先（5 根的新窗口不能顶掉 320 根的历史）；
+      2. 最后一根日线更新的优先；
+      3. 条数多的优先；
+      4. 同分时 _daily_adj_（涨跌幅不复权、指标前复权）优先于旧格式 _daily_。
+    """
+    cands = []
+    for idx, pat in enumerate((f"{symbol}_daily_adj_*.json", f"{symbol}_daily_2*.json")):
         for p in sorted(glob.glob(os.path.join(DATA_DIR, pat))):
             try:
                 rows = _read(p)
             except Exception:  # noqa: BLE001
                 continue
-            if len(rows) > best_n:
-                best, best_n, is_adj = (p, rows), len(rows), (idx == 0)
-    if not best:
-        raise DataMissing(f"data/ 下找不到 {symbol} 的日线，先运行 fetch_data.py")
-    path, rows = best
+            if not rows:
+                continue
+            last = str(rows[-1].get("日期") or "")
+            cands.append((len(rows) >= MIN_BARS, last, len(rows), idx == 0, p, rows))
+    if not cands:
+        raise DataMissing(f"data/ 下找不到 {symbol} 的日线，先运行 fetch_data.py / refresh.py")
+    ok, _last, _n, is_adj, path, rows = max(cands, key=lambda c: c[:4])
+    return path, rows, is_adj
+
+
+def load_daily(symbol):
+    """优先读 _daily_adj_（口径已修正：涨跌幅不复权、指标前复权），
+    否则退回旧的 _daily_（腾讯原始）。按 pick_daily 的规则择优。"""
+    path, rows, is_adj = pick_daily(symbol)
     bars = []
     for r in rows:
         try:
